@@ -693,11 +693,17 @@ function render() {
   }
   drawBall(ctx, state.ball);
   drawScoreboard(ctx, state);
-  drawCurlBanner(ctx, state);
-  drawLastShotBanner(ctx, state);
-  drawTelemetry(ctx, state);
-  drawEventFeed(ctx, state);
-  drawControlsHint(ctx);
+  // Gameplay HUD lives only while the match is actually being played:
+  // at kickoff and full time the curl banner, telemetry, feed and
+  // controls hint would be stale noise over the overlay.
+  const hudLive = state.phase !== 'fulltime' && state.phase !== 'kickoff';
+  if (hudLive) {
+    drawCurlBanner(ctx, state);
+    drawLastShotBanner(ctx, state);
+    drawTelemetry(ctx, state);
+    drawEventFeed(ctx, state);
+    drawControlsHint(ctx);
+  }
   drawFooter(ctx);
   drawGoalBanner(ctx, state);
   if (state.phase === 'kickoff') drawKickoffOverlay(ctx, state);

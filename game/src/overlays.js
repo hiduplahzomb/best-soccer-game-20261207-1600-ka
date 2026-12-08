@@ -22,7 +22,7 @@ for (let i = 0; i < 220; i++) {
 }
 
 function playerCard(ctx, x, y, w, h, entry, team) {
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 8);
   ctx.fill();
@@ -60,7 +60,7 @@ function playerCard(ctx, x, y, w, h, entry, team) {
 }
 
 export function drawKickoffOverlay(ctx, state) {
-  ctx.fillStyle = 'rgba(4, 8, 18, 0.62)';
+  ctx.fillStyle = 'rgba(4, 8, 18, 0.52)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

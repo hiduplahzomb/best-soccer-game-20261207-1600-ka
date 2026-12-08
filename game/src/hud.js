@@ -183,8 +183,8 @@ export function drawControlsHint(ctx) {
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = '12px Arial, sans-serif';
-  ctx.fillText('WASD move  •  SPACE hold = curl shot (W/S aim)  •  SHIFT sprint  •  X tackle / pass  •  P pause', VIEW.width - 16, 74);
+  ctx.font = '11px Arial, sans-serif';
+  ctx.fillText('WASD move • SPACE curl shot • SHIFT sprint • X tackle • P pause', VIEW.width - 16, 20);
 }
 
 export function drawGoalBanner(ctx, state) {

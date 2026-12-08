@@ -38,10 +38,11 @@ function pushFeed(state, ...lines) {
 
 // The match so far, shared by the staged shots: two Flint shots saved by
 // Bruno Tide (88:30 at CURL 30%, 89:12 at CURL 12%), then the winner.
-function setEarlyStats(state, shotsTaken, onTarget) {
+// savesAway is how many of those Flint shots Bruno Tide stopped.
+function setEarlyStats(state, shotsTaken, onTarget, savesAway) {
   state.matchStats.shots.home = shotsTaken;
   state.matchStats.onTarget.home = onTarget;
-  state.matchStats.saves.away = 2;
+  state.matchStats.saves.away = savesAway;
 }
 
 // Shot 1 — the climax: 89:52, 1-1, Flint's third shot of the match at CURL
@@ -91,7 +92,7 @@ export function applyShotClimax(state) {
   state.lastShot = { curl: 0.74, speedKmh: 107, shooter: 'Dario Flint' };
   state.lastShotAt = state.time;
   state.stamina = 62;
-  setEarlyStats(state, 3, 2);
+  setEarlyStats(state, 3, 2, 2);
   state.matchStats.topSpeed = 107;
   pushFeed(
     state,
@@ -119,54 +120,51 @@ export function applyShotKickoff(state) {
   pushFeed(state, '88:00 — The derby is set.', '88:00 — Level at 1-1. Two minutes to play.');
 }
 
-// Shot 3 — the save: 89:12, 1-1, Flint's 12% curl read in 0.28 s and
-// stopped by Bruno Tide, the ball bouncing back off his gloves.
-// (Simulated: released at (966, 194) with vx 454, vy -63, curl -144;
-// saved 0.30 s later at (1097, 169), keeper mid-dive at (1124, 189).)
-export function applyShotSave(state) {
+// Shot 3 — the midfield battle: 88:47, 1-1, Flint wins the loose ball
+// back in the centre circle with four players on it — a crowded duel,
+// not another moment at the goal. The ball is loose (no shot in flight),
+// the last save still in the feed, and the derby boils over.
+export function applyShotMidfield(state) {
   const { home, away } = placeSquad(state);
   setScore(state, 1, 1);
-  setClock(state, 89, 12);
+  setClock(state, 88, 47);
   state.phase = 'play';
-  state.excitement = 0.7;
+  state.excitement = 0.85;
   const striker = home.find((p) => p.striker);
-  striker.x = 950;
-  striker.y = 180;
-  striker.stamina = 74;
+  striker.x = 560;
+  striker.y = 205;
+  striker.stamina = 85;
   state.controlled = striker;
-  const keeper = away.find((p) => p.role === 'GK');
-  keeper.x = 1124;
-  keeper.y = 189;
-  keeper.diving = 0.1;
-  keeper.diveDir = -1;
-  keeper.diveTargetY = 170;
-  const defender = away.find((p) => p.captain);
-  defender.x = 1020;
-  defender.y = 260;
+  const captain = away.find((p) => p.captain);
+  captain.x = 600;
+  captain.y = 240;
+  const presser = away.find((p) => p.number === 8);
+  presser.x = 540;
+  presser.y = 265;
   const winger = home.find((p) => p.number === 7);
-  winger.x = 820;
-  winger.y = 320;
-  state.ball = createBall(1097, 169);
-  state.ball.vx = -125;
-  state.ball.vy = 30;
-  state.ball.vz = 36;
-  state.ball.curl = 0;
-  state.ball.speedKmh = 51;
-  state.ball.trail = [
-    { x: 1069, y: 144, a: 0.25 },
-    { x: 1076, y: 141, a: 0.35 },
-    { x: 1083, y: 139, a: 0.45 },
-    { x: 1090, y: 136, a: 0.5 },
-    { x: 1097, y: 134, a: 0.55 },
-  ];
-  state.stamina = 74;
-  setEarlyStats(state, 2, 2);
-  state.matchStats.topSpeed = 68;
+  winger.x = 620;
+  winger.y = 195;
+  const awayStriker = away.find((p) => p.striker);
+  awayStriker.x = 500;
+  awayStriker.y = 200;
+  // Loose ball in the centre circle, rolling at ~38 km/h — no shot in
+  // flight, so the curl banner and last-shot banner stay down.
+  state.ball = createBall(575, 225);
+  state.ball.vx = -260;
+  state.ball.vy = 180;
+  state.ball.speedKmh = 38;
+  state.lastShot = null;
+  state.lastShotAt = -10;
+  state.charge = 0;
+  state.charging = false;
+  state.stamina = 85;
+  setEarlyStats(state, 1, 1, 1);
+  state.matchStats.topSpeed = 55;
   pushFeed(
     state,
     '88:30 — SAVE! Bruno Tide · CURL 30% · read 0.25 s',
-    '89:12 — Flint curls it! 12% curl, 55 km/h',
-    '89:12 — SAVE! Bruno Tide · CURL 12% · read 0.28 s',
+    '88:47 — TACKLE! Flint wins it back in midfield',
+    '88:47 — Four players on the ball — the derby boils over',
   );
 }
 
@@ -196,6 +194,9 @@ export function applyShotChampions(state) {
   });
   state.matchStats.shots.home = 3;
   state.matchStats.onTarget.home = 3;
+  state.matchStats.shots.away = 2;
+  state.matchStats.onTarget.away = 1;
+  state.matchStats.saves.home = 1;
   state.matchStats.saves.away = 2;
   state.matchStats.topSpeed = 107;
   state.champion = {
@@ -213,6 +214,6 @@ export function applyShotChampions(state) {
 export const SHOT_PRESETS = {
   1: applyShotClimax,
   2: applyShotKickoff,
-  3: applyShotSave,
+  3: applyShotMidfield,
   4: applyShotChampions,
 };

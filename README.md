@@ -1,4 +1,4 @@
-# FLOODLIGHT DERBY: Curl the Winner
+# FLOODLIGHT DERBY
 
 [![make.fun · best-soccer-game-20261207-1600](https://make.fun/badge/best-soccer-game-20261207-1600.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
 [![make.fun · best-soccer-game-20261207-1600](https://make.fun/badge/best-soccer-game-20261207-1600/hiduplahzomb/best-soccer-game-20261207-1600-ka/rank.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-soccer-game-20261207-1600)
@@ -106,8 +106,8 @@ taken with `?shot=1` … `?shot=4` in the URL:
    and the last-shot banner is up
 2. `2-kickoff.jpg` — 88:00, the derby is set: LINE-UP, 7 cards per team,
    level at 1-1, two minutes to play
-3. `3-save.jpg` — 89:12, 1-1, the save: "SAVE! Bruno Tide · CURL 12% ·
-   read 0.28 s", the ball bouncing back off his gloves
+3. `3-midfield.jpg` — 88:47, 1-1, the midfield tackle battle: Flint wins
+   the loose ball back in the centre circle, four players on the ball
 4. `4-champions.jpg` — 90:00, full time, Crimson win 2-1, with the
    full-time stats board
 

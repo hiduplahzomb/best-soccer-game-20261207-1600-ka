@@ -66,7 +66,7 @@ export function drawStadium(ctx, time, excitement) {
 
   // Warm floodlight glow washing the whole bowl.
   const wash = ctx.createRadialGradient(640, 120, 40, 640, 120, 700);
-  wash.addColorStop(0, 'rgba(255, 220, 130, 0.28)');
+  wash.addColorStop(0, 'rgba(255, 220, 130, 0.36)');
   wash.addColorStop(1, 'rgba(255, 220, 130, 0)');
   ctx.fillStyle = wash;
   ctx.fillRect(0, 0, VIEW.width, 220);
@@ -92,8 +92,8 @@ export function drawStadium(ctx, time, excitement) {
   }
   ctx.globalAlpha = 1;
 
-  floodlightTower(ctx, 90, 46, 150);
-  floodlightTower(ctx, 1190, 46, 150);
+  floodlightTower(ctx, 90, 46, 185);
+  floodlightTower(ctx, 1190, 46, 185);
 
   // Advertising boards along the near touchline. They sit below the HUD
   // panels (which end at y=658) and above the footer text (y≈706), so
@@ -137,7 +137,7 @@ export function drawPitch(ctx) {
   }
   // A soft golden pool of floodlight in the middle of the pitch.
   const pool = ctx.createRadialGradient(640, 415, 30, 640, 415, 480);
-  pool.addColorStop(0, 'rgba(255, 226, 140, 0.16)');
+  pool.addColorStop(0, 'rgba(255, 226, 140, 0.22)');
   pool.addColorStop(1, 'rgba(255, 226, 140, 0)');
   ctx.fillStyle = pool;
   ctx.fillRect(0, PITCH.topY, VIEW.width, PITCH.bottomY - PITCH.topY);
@@ -232,7 +232,7 @@ export function drawPlayer(ctx, player, isControlled, labelDY = 0, showLabel = t
   const diving = player.diving > 0;
 
   // Ellipse shadow on the grass.
-  ctx.fillStyle = 'rgba(0,0,0,0.30)';
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
   ctx.beginPath();
   ctx.ellipse(p.sx, p.sy + 4 * s, 16 * s, 5 * s, 0, 0, Math.PI * 2);
   ctx.fill();
