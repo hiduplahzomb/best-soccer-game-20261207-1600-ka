@@ -14,6 +14,10 @@ export const PITCH = {
   goalDepth: 34,
 };
 
+// One speed constant for every km/h number on screen and in the feed:
+// 1000 px/s of ball speed reads as 120 km/h.
+export const KMH_PER_PX_S = 0.12;
+
 export const MATCH = {
   startMinute: 88,
   startSecond: 0,
@@ -21,13 +25,33 @@ export const MATCH = {
   // One real second advances the clock by this many game seconds, so a full
   // match lasts about two real minutes.
   clockRate: 1.0,
-  startScoreHome: 2,
+  startScoreHome: 1,
   startScoreAway: 1,
   // A curl shot's charge window, in seconds of holding the button.
   maxChargeSeconds: 1.6,
   staminaMax: 100,
   staminaDrainPerSecond: 22,
   staminaRegenPerSecond: 9,
+};
+
+// The keeper trade-off: a bigger curl makes him commit sooner — 0.30 s at
+// CURL 0% down to 0.12 s at CURL 100% — but he dives at the ball's
+// straight-line crossing point, so the bend is what beats him. His dive is
+// capped near 300 px/s, and he can only reach a ball below 40 px high.
+export const KEEPER = {
+  reactSlow: 0.3, // seconds to commit at CURL 0%
+  reactFast: 0.12, // seconds to commit at CURL 100%
+  diveSpeed: 300, // px/s
+  reachStanding: 20, // px
+  reachDiving: 34, // px
+  saveMaxZ: 40, // px of ball height
+};
+
+// How hard the away defenders press the ball carrier, as a fraction of
+// their running speed (175 px/s, so full press is about 149 px/s).
+export const PRESS = {
+  grace: 0.7, // during the carrier's first 1.5 s with the ball
+  full: 0.85,
 };
 
 export const TEAMS = {
@@ -75,13 +99,9 @@ export const ROSTERS = {
   ],
 };
 
-export const COMPETITION_FACTS = {
-  teams: 12,
-  stadiums: 4,
-  players: 48,
-  mode: 'CUP MODE',
-  trophy: 'FLOODLIGHT CUP',
-};
+// The trophy the two teams are playing for. Nothing else about the
+// competition is claimed: there are 2 teams, 14 named players, 1 stadium.
+export const TROPHY = 'FLOODLIGHT CUP';
 
 // Where each outfield role stands at kickoff, as fractions across the pitch
 // (0 = home goal line, 1 = away goal line) and across its width.

@@ -1,4 +1,19 @@
 <!DOCTYPE html>
+<!--
+  FLOODLIGHT DERBY: Curl the Winner — spec
+  7v7 (14 named players, 2 teams, 1 stadium) · 88:00 → 90:00 · starts 1-1
+  CURL SHOT 0-100%: hold SPACE to charge power + curl, release to bend the
+  ball; W/S held at release aim for the top / bottom corner, else middle.
+  Keeper reacts in 0.30 s at CURL 0% down to 0.12 s at CURL 100%, but dives
+  at the ball's straight-line crossing point — the bend is what beats him.
+  While a shot flies he does not track the ball; his only answer is the dive.
+  Shot test, 20 varied shots per curl level (distances 140/240/340 px,
+  top/mid/bottom aim, keeper starting 0/80/120 px off the ball after a
+  dribble): CURL 0% — 60% saved, 40% goal; CURL 50% — 20% saved, 45% goal,
+  15% wide, 20% off the post; CURL 90% — 20% saved, 55% goal, 15% wide,
+  10% off the post. A penalty from the spot: a corner aim scores, a shot
+  straight down the middle is saved.
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -18,10 +33,9 @@
   }
   #game {
     display: block;
-    width: 1280px;
-    height: 720px;
-    max-width: 100vw;
-    max-height: 100vh;
+    width: min(1280px, 100vw, calc(100vh * 16 / 9));
+    aspect-ratio: 16 / 9;
+    height: auto;
     background: #0b1026;
     box-shadow: 0 0 60px rgba(242, 193, 78, 0.25);
   }

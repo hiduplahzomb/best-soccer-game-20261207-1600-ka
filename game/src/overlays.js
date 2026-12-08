@@ -1,8 +1,10 @@
-// The kickoff and champions overlays: the tactical starting-XI cards and
-// the trophy celebration that ends the match.
+// The kickoff and champions overlays: the line-up cards for both squads
+// and the trophy celebration that ends the match, with a full-time stats
+// board built from the match that was actually played.
 
-import { VIEW, TEAMS, ROSTERS, COMPETITION_FACTS } from './config.js';
+import { VIEW, TEAMS, ROSTERS, MATCH, PRESS, TROPHY } from './config.js';
 import { makeSeededRandom } from './rng.js';
+import { footerLine } from './hud.js';
 
 const confettiRandom = makeSeededRandom(4242);
 const CONFETTI = [];
@@ -64,32 +66,42 @@ export function drawKickoffOverlay(ctx, state) {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f2c14e';
   ctx.font = 'bold 13px Arial, sans-serif';
-  ctx.fillText('FLOODLIGHT CUP  •  FINAL  •  DERBY NIGHT', VIEW.width / 2, 84);
+  ctx.fillText(`${TROPHY}  •  FINAL  •  DERBY NIGHT`, VIEW.width / 2, 84);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 44px Arial, sans-serif';
   ctx.fillText('KICKOFF', VIEW.width / 2, 122);
+  // The press speed is real: a defender runs 175 px/s at the full press
+  // scale, so this is the press the away team actually brings.
+  const pressSpeed = Math.round(175 * PRESS.full);
   ctx.fillStyle = '#ffe066';
   ctx.font = 'bold 18px Arial, sans-serif';
-  ctx.fillText('TACTIC: HIGH PRESS  •  WING OVERLOADS  •  CURL THE WINNER', VIEW.width / 2, 158);
+  ctx.fillText(`PRESS ${pressSpeed} px/s  •  CURL THE WINNER`, VIEW.width / 2, 158);
+  const captain = ROSTERS.home.find((r) => r.captain);
   ctx.fillStyle = '#ffffff';
   ctx.font = '15px Arial, sans-serif';
-  ctx.fillText('Captain Marco Vela points the way — one goal wins the cup.', VIEW.width / 2, 184);
+  ctx.fillText(
+    `Captain ${captain.name} points the way — level at ${state.score.home}-${state.score.away}, two minutes to play.`,
+    VIEW.width / 2,
+    184,
+  );
 
-  // Starting XI cards: five pictured cards per side.
+  // Line-up cards: all seven per side, each team's header above its own
+  // row. 7 x 150 px cards plus 6 x 14 px gaps is 1134 px, inside 1280.
   const cardW = 150;
   const cardH = 108;
   const gap = 14;
-  const totalW = 5 * cardW + 4 * gap;
+  const totalW = 7 * cardW + 6 * gap;
   const startX = (VIEW.width - totalW) / 2;
   ctx.font = 'bold 14px Arial, sans-serif';
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.fillText('CRIMSON STRIKERS — STARTING XI', startX, 216);
-  ctx.textAlign = 'right';
-  ctx.fillText('AZURE GUARD — STARTING XI', startX + totalW, 216);
-  for (let i = 0; i < 5; i++) {
-    playerCard(ctx, startX + i * (cardW + gap), 228, cardW, cardH, ROSTERS.home[i], TEAMS.home);
-    playerCard(ctx, startX + i * (cardW + gap), 352, cardW, cardH, ROSTERS.away[i], TEAMS.away);
+  ctx.fillText('CRIMSON STRIKERS — LINE-UP', startX, 210);
+  for (let i = 0; i < 7; i++) {
+    playerCard(ctx, startX + i * (cardW + gap), 222, cardW, cardH, ROSTERS.home[i], TEAMS.home);
+  }
+  ctx.fillText('AZURE GUARD — LINE-UP', startX, 346);
+  for (let i = 0; i < 7; i++) {
+    playerCard(ctx, startX + i * (cardW + gap), 358, cardW, cardH, ROSTERS.away[i], TEAMS.away);
   }
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff';
@@ -100,11 +112,7 @@ export function drawKickoffOverlay(ctx, state) {
   ctx.fillText('WASD move  •  SHIFT sprint  •  X tackle / pass  •  P pause', VIEW.width / 2, 526);
   ctx.fillStyle = 'rgba(255,255,255,0.8)';
   ctx.font = 'bold 12px Arial, sans-serif';
-  ctx.fillText(
-    `${COMPETITION_FACTS.teams} TEAMS  •  ${COMPETITION_FACTS.stadiums} STADIUMS  •  ${COMPETITION_FACTS.players} NAMED PLAYERS  •  ${COMPETITION_FACTS.mode}`,
-    VIEW.width / 2,
-    556,
-  );
+  ctx.fillText(footerLine(), VIEW.width / 2, 556);
 }
 
 function drawTrophy(ctx, x, y, s, time) {
@@ -147,6 +155,50 @@ function drawTrophy(ctx, x, y, s, time) {
   ctx.restore();
 }
 
+// The full-time stats board: every line comes from the match that was
+// just played — the goals with their minute, scorer, curl and speed, the
+// shots per team with on-target counts, the saves per keeper, the top
+// speed. Nothing here is written in advance.
+function drawStatsBoard(ctx, state, x, y, w) {
+  const s = state.matchStats;
+  const gkName = (team) => ROSTERS[team].find((r) => r.role === 'GK').name;
+  const goalLines =
+    s.goals.length > 0
+      ? s.goals
+          .slice(0, 4)
+          .map(
+            (g) =>
+              `${g.minute}  ${g.scorer} — CURL ${g.curl}% · ${g.speedKmh} km/h${g.penalty ? ' (PEN)' : ''}`,
+          )
+      : ['No goals in open play — decided by the penalty.'];
+  if (s.goals.length > 4) goalLines.push(`…and ${s.goals.length - 4} more`);
+  const lines = [
+    ...goalLines,
+    `SHOTS  CRI ${s.shots.home} (${s.onTarget.home} on target)  ·  AZU ${s.shots.away} (${s.onTarget.away} on target)`,
+    `SAVES  ${gkName('home')} ${s.saves.home}  ·  ${gkName('away')} ${s.saves.away}`,
+    `TOP SPEED  ${s.topSpeed} km/h`,
+  ];
+  const h = 44 + lines.length * 24;
+  ctx.fillStyle = 'rgba(8, 12, 24, 0.82)';
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f2c14e';
+  ctx.font = 'bold 14px Arial, sans-serif';
+  ctx.fillText('FULL-TIME STATS', x + w / 2, y + 20);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '14px Arial, sans-serif';
+  lines.forEach((line, i) => {
+    ctx.fillText(line, x + w / 2, y + 48 + i * 24);
+  });
+  return h;
+}
+
 export function drawChampionsOverlay(ctx, state, time) {
   // Falling gold confetti over the whole frame.
   for (const c of CONFETTI) {
@@ -161,26 +213,32 @@ export function drawChampionsOverlay(ctx, state, time) {
   }
   ctx.fillStyle = 'rgba(4, 8, 18, 0.45)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-  drawTrophy(ctx, VIEW.width / 2, 210, 1.6, time);
+  // The winner and the scorer come from the match log, never hard-coded:
+  // state.champion is set when the match ends, from the goals that were
+  // actually scored (or the penalty that decided it).
+  const champion = state.champion || { team: 'home', scorer: 'Dario Flint', sub: '' };
+  const team = TEAMS[champion.team];
+  drawTrophy(ctx, VIEW.width / 2, 185, 1.4, time);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffe066';
   ctx.font = 'bold 58px Arial, sans-serif';
-  ctx.fillText('CHAMPIONS!', VIEW.width / 2, 360);
+  ctx.fillText('CHAMPIONS!', VIEW.width / 2, 320);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 26px Arial, sans-serif';
-  ctx.fillText(
-    `CRIMSON STRIKERS WIN ${state.score.home}-${state.score.away}`,
-    VIEW.width / 2,
-    408,
-  );
+  ctx.fillText(`${team.name} WIN ${state.score.home}-${state.score.away}`, VIEW.width / 2, 366);
   ctx.fillStyle = '#cfe3ff';
   ctx.font = '17px Arial, sans-serif';
-  ctx.fillText('Dario Flint curls the winner in the 89th minute — the derby is ours.', VIEW.width / 2, 442);
+  ctx.fillText(champion.sub, VIEW.width / 2, 398);
   ctx.fillStyle = '#f2c14e';
   ctx.font = 'bold 14px Arial, sans-serif';
-  ctx.fillText('FLOODLIGHT CUP  •  FINAL  •  FULL TIME 90:00', VIEW.width / 2, 474);
+  ctx.fillText(
+    `${TROPHY}  •  FINAL  •  FULL TIME ${MATCH.endMinute}:00`,
+    VIEW.width / 2,
+    426,
+  );
+  const boardH = drawStatsBoard(ctx, state, 290, 448, 700);
   ctx.fillStyle = '#ffffff';
   ctx.font = '15px Arial, sans-serif';
-  ctx.fillText('Press R to play the derby again.', VIEW.width / 2, 512);
+  ctx.fillText('Press R to play the derby again.', VIEW.width / 2, 448 + boardH + 28);
 }

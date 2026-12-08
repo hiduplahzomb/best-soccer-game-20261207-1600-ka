@@ -1,14 +1,16 @@
 // FLOODLIGHT DERBY — the match loop: kickoff, two minutes of derby, the
-// final whistle and the trophy lift. The player is Dario Flint, the red
-// striker; the derby sits at 2-1 in the 89th minute and one goal decides it.
+// final whistle, and — if it is level — one penalty to decide the cup.
+// The player is Dario Flint, the red striker; the derby starts 1-1 in the
+// 88th minute and the cup is decided by what happens next.
 
-import { VIEW, MATCH, FORMATION, ROSTERS, KEYS } from './config.js';
+import { VIEW, MATCH, FORMATION, ROSTERS, TEAMS, KEYS, PRESS } from './config.js';
 import { clamp, formatClock } from './rng.js';
 import { createInput } from './input.js';
 import {
   createBall,
   chargeFromHold,
   releaseCurlShot,
+  shotAimY,
   passBall,
   updateBall,
   crossedGoalLine,
@@ -21,6 +23,9 @@ import {
   updateDefender,
   markClosestDefenders,
   attemptTackle,
+  armKeeperReaction,
+  tryKeeperSave,
+  reactionSeconds,
 } from './ai.js';
 import {
   drawStadium,
@@ -39,6 +44,7 @@ import {
   drawControlsHint,
   drawGoalBanner,
   drawPauseOverlay,
+  drawLastShotBanner,
 } from './hud.js';
 import { drawKickoffOverlay, drawChampionsOverlay } from './overlays.js';
 import { SHOT_PRESETS } from './shots.js';
@@ -67,14 +73,28 @@ function freshState() {
     charging: false,
     holdSeconds: 0,
     stamina: MATCH.staminaMax,
-    shotsTaken: 0,
-    shotsOnTarget: 0,
+    // Everything the full-time stats board shows, tracked as it happens:
+    // goals with minute, scorer, curl and speed; shots and on-target
+    // counts per team; saves per keeper; the fastest shot of the match.
+    matchStats: {
+      goals: [],
+      shots: { home: 0, away: 0 },
+      onTarget: { home: 0, away: 0 },
+      saves: { home: 0, away: 0 },
+      topSpeed: 0,
+    },
+    shotSeq: 0, // running id so a keeper reacts to each shot exactly once
+    lastShot: null, // { curl, speedKmh, shooter } of the latest release
+    lastShotAt: -10, // game time of that release (banner shows for 1.5 s)
+    penalty: null, // { taken } while a shootout decides a level match
+    champion: null, // { team, scorer, minute, via, sub } once it is decided
     feed: [],
     goalBanner: null,
     excitement: 0.3,
     paused: false,
     shot: 0,
     lastGoalScorer: null,
+    lastGoalTeam: null,
   };
   for (const teamKey of ['home', 'away']) {
     state.players[teamKey] = ROSTERS[teamKey].map((entry) => {
@@ -88,8 +108,8 @@ function freshState() {
   }
   state.controlled = state.players.home.find((p) => p.striker);
   state.owner = state.controlled;
-  state.feed.push("88' — Welcome to the Floodlight Derby!");
-  state.feed.push("88' — Crimson lead 2-1. One goal wins it.");
+  state.feed.push(`${formatClock(state.clockSeconds)} — Welcome to the Floodlight Derby!`);
+  state.feed.push(`${formatClock(state.clockSeconds)} — Level at 1-1. Two minutes to play — or one penalty.`);
   return state;
 }
 
@@ -105,28 +125,58 @@ function resetKickoffPositions(scoringTeam) {
     for (const p of state.players[teamKey]) {
       const f = FORMATION[p.role];
       p.x = teamKey === 'home' ? f.x * 1140 : 1140 - f.x * 1140;
-      if (teamKey === 'away' && p.role === 'ST') p.x += 130;
       p.y = f.y * 450;
       p.diving = 0;
       p.celebrate = 0;
     }
   }
+  // The team that conceded kicks off: their striker stands on the ball and
+  // owns it, the other striker waits outside the centre circle. The human
+  // always controls the home striker, whoever kicked off.
+  const conceded = scoringTeam === 'home' ? 'away' : 'home';
+  const taker = state.players[conceded].find((p) => p.striker);
+  taker.x = 570;
+  taker.y = 225;
+  const other = state.players[scoringTeam].find((p) => p.striker);
+  other.x = 570 + (scoringTeam === 'home' ? -130 : 130);
+  other.y = 225;
   state.ball = createBall(570, 225);
   state.charge = 0;
   state.charging = false;
   state.controlled = state.players.home.find((p) => p.striker);
-  state.owner = state.controlled;
+  state.owner = taker;
   state.ownerSince = state.time;
-  if (scoringTeam === 'home') {
-    state.controlled = state.players.away.find((p) => p.striker);
-    state.owner = state.controlled;
-  }
 }
 
-function onGoal(scoringTeam) {
-  const scorer = scoringTeam === 'home' ? 'DARIO FLINT' : 'SILAS STORM';
-  state.score[scoringTeam] += 1;
+// A goal is recorded with the shot that produced it, so the scorer is the
+// player who actually shot — never a fixed name — and the stats board can
+// show the minute, the curl and the speed.
+function recordGoal(team, scorer, minute, curl, speedKmh, isPenalty) {
+  state.score[team] += 1;
+  state.matchStats.goals.push({
+    minute,
+    scorer,
+    team,
+    curl: Math.round(curl * 100),
+    speedKmh,
+    penalty: !!isPenalty,
+  });
+  if (state.ball.shot) state.matchStats.onTarget[team] += 1;
   state.lastGoalScorer = scorer;
+  state.lastGoalTeam = team;
+}
+
+function onGoal(scoringTeam, shooterName) {
+  const scorer = shooterName || (scoringTeam === 'home' ? 'Dario Flint' : 'Silas Storm');
+  const shot = state.ball.shot;
+  recordGoal(
+    scoringTeam,
+    scorer,
+    formatClock(state.clockSeconds),
+    shot ? shot.curl : 0,
+    shot ? shot.speedKmh : state.ball.speedKmh,
+    false,
+  );
   state.phase = 'goal';
   state.phaseTime = 0;
   state.excitement = 1;
@@ -140,14 +190,76 @@ function onGoal(scoringTeam) {
   playWhistle(1);
 }
 
-function endMatch() {
+// Level at full time: one penalty decides the cup. Flint takes a single
+// curl shot from the spot; the other players freeze and the away keeper
+// defends with the same reaction-and-dive rules as open play.
+function startPenalty() {
+  state.phase = 'penalty';
+  state.phaseTime = 0;
+  state.excitement = 1;
+  state.goalBanner = null;
+  const flint = state.players.home.find((p) => p.striker);
+  flint.x = 1019;
+  flint.y = 225;
+  flint.diving = 0;
+  flint.celebrate = 0;
+  state.controlled = flint;
+  state.ball = createBall(1035, 225);
+  state.owner = flint;
+  state.ownerSince = state.time;
+  state.charge = 0;
+  state.charging = false;
+  state.penalty = { taken: false, shotAt: 0 };
+  pushFeed(`90:00 — LEVEL AT ${state.score.home}-${state.score.away}. ONE PENALTY DECIDES IT.`);
+  playWhistle(2);
+}
+
+// The match is over: name the winner and how it was won, from the log.
+// via is 'goal' (open play), 'penalty-goal', 'penalty-save' or
+// 'penalty-miss'; scorer is the player the log (or the penalty) names.
+function finishMatch(winner, outcome) {
   state.phase = 'fulltime';
   state.phaseTime = 0;
   state.excitement = 1;
   state.goalBanner = null;
-  pushFeed("90' — FULL TIME! CRIMSON WIN " + `${state.score.home}-${state.score.away}`);
+  const teamName = TEAMS[winner].name;
+  let sub;
+  if (outcome.via === 'penalty-goal') {
+    sub = `${outcome.scorer} wins it from the spot — the derby is ${winner === 'home' ? 'ours' : 'theirs'}.`;
+  } else if (outcome.via === 'penalty-save') {
+    sub = `${outcome.scorer} saves the penalty — ${teamName} take the derby.`;
+  } else if (outcome.via === 'penalty-miss') {
+    sub = `${outcome.scorer} misses from the spot — ${teamName} take the derby.`;
+  } else {
+    const minute = String(outcome.minute).split(':')[0];
+    sub = `${outcome.scorer} scores the winner in the ${minute}th minute — ${
+      winner === 'home' ? 'the derby is ours.' : `${teamName} take the derby.`
+    }`;
+  }
+  state.champion = {
+    team: winner,
+    scorer: outcome.scorer,
+    minute: outcome.minute || '90:00',
+    via: outcome.via,
+    sub,
+  };
+  pushFeed(`90:00 — FULL TIME! ${teamName} WIN ${state.score.home}-${state.score.away}`);
   playWhistle(3);
   playCrowdCheer();
+}
+
+function endMatch() {
+  if (state.score.home === state.score.away) {
+    startPenalty();
+    return;
+  }
+  const winner = state.score.home > state.score.away ? 'home' : 'away';
+  const last = [...state.matchStats.goals].reverse().find((g) => g.team === winner);
+  finishMatch(winner, {
+    via: 'goal',
+    scorer: last ? last.scorer : winner === 'home' ? 'Dario Flint' : 'Silas Storm',
+    minute: last ? last.minute : formatClock(state.clockSeconds),
+  });
 }
 
 function currentOwner() {
@@ -185,19 +297,80 @@ function currentOwner() {
 // An opponent who gets right onto the ball (within 14px) wins it off the
 // carrier's feet — a press that actually reaches the ball, not a near miss.
 // No steal in the first second of a possession: a first touch is sacred.
+// The human never steals by walking into the ball: their tackle is the X
+// key, and only the AI steals automatically. When an AI teammate wins it
+// for the home side, control moves to them so the human stays on the ball.
 function checkPressSteal(owner) {
   if (!owner) return owner;
   if (state.time - (state.ownerSince || 0) < 1.5) return owner;
   for (const p of state.players[owner.team === 'home' ? 'away' : 'home']) {
     if (p.role === 'GK') continue;
+    if (p === state.controlled) continue;
     const d = Math.hypot(p.x - state.ball.x, p.y - state.ball.y);
     if (d < 14) {
       state.owner = p;
+      if (p.team === 'home') state.controlled = p;
       pushFeed(`${formatClock(state.clockSeconds)} — ${p.name} steals it!`);
       return p;
     }
   }
   return owner;
+}
+
+// Record a shot that was just released: who shot it, how much curl, how
+// fast — for the stats board, the feed and the keeper's reaction. The
+// keeper on the other end is armed: his reaction clock starts now.
+function armShot(shooter, charge) {
+  state.shotSeq += 1;
+  state.ball.shot = {
+    id: state.shotSeq,
+    curl: charge,
+    shooter: shooter.name,
+    team: shooter.team,
+    speedKmh: state.ball.speedKmh,
+  };
+  state.matchStats.shots[shooter.team] += 1;
+  state.matchStats.topSpeed = Math.max(state.matchStats.topSpeed, state.ball.speedKmh);
+  state.lastShot = { curl: charge, speedKmh: state.ball.speedKmh, shooter: shooter.name };
+  state.lastShotAt = state.time;
+  const keeper = state.players[shooter.team === 'home' ? 'away' : 'home'].find(
+    (p) => p.role === 'GK',
+  );
+  armKeeperReaction(keeper, state.ball);
+}
+
+// Charge the curl shot while SPACE is held; release to shoot. W held at
+// release aims for the top corner, S for the bottom corner, neither for
+// the middle — the same aim the preview arc simulates. Losing the ball
+// mid-charge cancels the shot — it never fires on its own. On-target is
+// counted later, only when the shot ends in a goal or a save.
+function updateShooting(iHaveBall, dt) {
+  const shootHeld = input.isHeld(KEYS.shoot);
+  if (iHaveBall && shootHeld) {
+    state.charging = true;
+    state.holdSeconds += dt;
+    state.charge = chargeFromHold(state.holdSeconds);
+  } else if (state.charging) {
+    const charge = state.charge;
+    const held = state.holdSeconds;
+    state.charge = 0;
+    state.charging = false;
+    state.holdSeconds = 0;
+    // A tap shorter than 0.12 s never meant to be a shot: the same key
+    // starts the match from kickoff, and that tap must not fire a weak
+    // shot down the pitch.
+    if (iHaveBall && !shootHeld && held >= 0.12) {
+      const shooter = state.controlled;
+      const aimY = shotAimY(state.ball.y, input.isHeld(KEYS.up), input.isHeld(KEYS.down));
+      releaseCurlShot(state.ball, charge, aimY);
+      armShot(shooter, charge);
+      const surname = shooter.name.split(' ').slice(-1)[0];
+      pushFeed(
+        `${formatClock(state.clockSeconds)} — ${surname} curls it! ${Math.round(charge * 100)}% curl, ${state.ball.speedKmh} km/h`,
+      );
+      playKick();
+    }
+  }
 }
 
 function update(dt) {
@@ -221,9 +394,11 @@ function update(dt) {
     if (input.wasPressed(['KeyR'])) {
       state = freshState();
     }
-    // Idle drift: the champions keep celebrating.
-    for (const p of state.players.home) {
-      p.celebrate = 1;
+    // Idle drift: the champions keep celebrating — only the winning team.
+    // celebrate is a running timer, so the jump in drawPlayer keeps bouncing.
+    const winners = state.players[state.champion ? state.champion.team : 'home'];
+    for (const p of winners) {
+      p.celebrate += dt;
     }
     return;
   }
@@ -235,9 +410,77 @@ function update(dt) {
       if (state.clockSeconds >= MATCH.endMinute * 60) {
         endMatch();
       } else {
-        resetKickoffPositions(state.lastGoalScorer === 'DARIO FLINT' ? 'home' : 'away');
+        resetKickoffPositions(state.lastGoalTeam || 'home');
         state.phase = 'play';
       }
+    }
+    return;
+  }
+
+  // Pause is checked first, before the clock or anything else moves: while
+  // paused, nothing below this line runs — not the clock, not the players,
+  // not a shot. Pressing P again resumes from exactly where it stopped.
+  if (input.wasPressed(KEYS.pause)) state.paused = !state.paused;
+  if (state.paused) return;
+
+  // --- penalty phase ---
+  // One curl shot from the spot decides a level match. Everyone else is
+  // frozen; only Flint, the ball and the away keeper move.
+  if (state.phase === 'penalty') {
+    state.phaseTime += dt;
+    const flint = state.controlled;
+    // The ball sits on the spot until Flint shoots — it is not stuck to
+    // his feet, so it stays exactly on the penalty spot (1035, 225).
+    updateShooting(state.owner === flint, dt);
+    if (state.ball.shot && !state.penalty.taken) {
+      // The shot is away: Flint no longer owns the ball, and the miss
+      // clock starts now — not from the start of the shootout.
+      state.penalty.taken = true;
+      state.penalty.shotAt = state.time;
+      state.owner = null;
+    }
+    const keeper = state.players.away.find((p) => p.role === 'GK');
+    updateKeeper(keeper, state.ball, dt);
+    const prevX = state.ball.x;
+    const prevY = state.ball.y;
+    updateBall(state.ball, dt);
+    bounceOffPost(state.ball);
+    const savedShot = tryKeeperSave(keeper, state.ball, prevX, prevY);
+    if (savedShot) {
+      state.matchStats.saves.away += 1;
+      state.matchStats.onTarget.home += 1;
+      pushFeed(
+        `90:00 — SAVE! ${keeper.name} · CURL ${Math.round(savedShot.curl * 100)}% · read ${reactionSeconds(savedShot.curl).toFixed(2)} s`,
+      );
+      finishMatch('away', { via: 'penalty-save', scorer: keeper.name });
+      return;
+    }
+    if (crossedGoalLine(state.ball)) {
+      const shot = state.ball.shot;
+      recordGoal(
+        'home',
+        'Dario Flint',
+        '90:00',
+        shot ? shot.curl : 0,
+        shot ? shot.speedKmh : state.ball.speedKmh,
+        true,
+      );
+      finishMatch('home', { via: 'penalty-goal', scorer: 'Dario Flint' });
+      return;
+    }
+    // Wide of the goal, or a shot that dies before the line: a miss, and
+    // the cup goes to Azure.
+    if (state.ball.x > 1150 || state.ball.x < -10) {
+      finishMatch('away', { via: 'penalty-miss', scorer: 'Dario Flint' });
+      return;
+    }
+    if (
+      state.penalty.taken &&
+      (Math.hypot(state.ball.vx, state.ball.vy) < 20 ||
+        state.time - (state.penalty.shotAt || 0) > 4)
+    ) {
+      finishMatch('away', { via: 'penalty-miss', scorer: 'Dario Flint' });
+      return;
     }
     return;
   }
@@ -285,37 +528,19 @@ function update(dt) {
     state.ball.curl = 0;
   }
 
-  // Charge the curl shot while SPACE is held; release to shoot. Losing the
-  // ball mid-charge cancels the shot — it never fires on its own.
-  const shootHeld = input.isHeld(KEYS.shoot);
-  if (iHaveBall && shootHeld) {
-    state.charging = true;
-    state.holdSeconds += dt;
-    state.charge = chargeFromHold(state.holdSeconds);
-  } else if (state.charging) {
-    const charge = state.charge;
-    state.charge = 0;
-    state.charging = false;
-    state.holdSeconds = 0;
-    if (iHaveBall && !shootHeld) {
-      const aimY = clamp(state.ball.y + (input.pointer.y ? (project(state.ball.x, state.ball.y).sy - input.pointer.y) * -0.4 : -40), 120, 330);
-      const keeperRead = charge * 0.7; // a big curl is easier for the keeper to read
-      releaseCurlShot(state.ball, charge, aimY, keeperRead);
-      state.shotsTaken += 1;
-      if (charge > 0.15) state.shotsOnTarget += 1;
-      pushFeed(
-        `${formatClock(state.clockSeconds)} — Flint curls it! ${Math.round(charge * 100)}% curl, ${state.ball.speedKmh} km/h`,
-      );
-      playKick();
-    }
-  }
+  updateShooting(iHaveBall, dt);
 
   // X: pass when we have the ball, tackle when we do not.
   if (input.wasPressed(KEYS.action)) {
     ensureAudio();
     if (iHaveBall) {
-      const mate = state.players.home.find((p) => p !== me && p.role !== 'GK');
-      passBall(state.ball, mate.x, mate.y, 460);
+      // A through ball goes to the furthest-forward teammate — the one
+      // ahead of the ball by more than 40 px — into the space in front of
+      // him, not to a centre-back behind the play.
+      const mates = state.players.home.filter((p) => p !== me && p.role !== 'GK');
+      const ahead = mates.filter((p) => p.x > state.ball.x + 40).sort((a, b) => b.x - a.x);
+      const mate = ahead[0] || mates.sort((a, b) => b.x - a.x)[0];
+      passBall(state.ball, mate.x + 60, mate.y, 460);
       state.controlled = mate;
       pushFeed(`${formatClock(state.clockSeconds)} — Through ball to ${mate.name}!`);
     } else {
@@ -323,16 +548,12 @@ function update(dt) {
       if (result.success) {
         state.controlled = me;
         state.stamina = clamp(state.stamina + 12, 0, MATCH.staminaMax);
-        pushFeed(`${formatClock(state.clockSeconds)} — TACKLE! Flint wins it clean!`);
-        pushFeed('+MOMENTUM — Crimson surge!');
+        pushFeed(`${formatClock(state.clockSeconds)} — TACKLE! ${me.name} wins it clean!`);
+        pushFeed('+12 STAMINA');
         playTackle();
       }
     }
   }
-
-  // Pause.
-  if (input.wasPressed(KEYS.pause)) state.paused = !state.paused;
-  if (state.paused) return;
 
   // Everyone else plays their role.
   const homeKeeper = state.players.home.find((p) => p.role === 'GK');
@@ -345,10 +566,12 @@ function update(dt) {
   }
   markClosestDefenders(state.players.away, state.ball);
   // The press softens during the carrier's first 1.5s with the ball.
+  // The loop skips the keeper and the carrier himself: the carrier is
+  // never dragged back to his own starting spot by his own press.
   const pressGrace = state.time - (state.ownerSince || 0) < 1.5;
   for (const p of state.players.away) {
-    if (p.role === 'GK') continue;
-    updateDefender(p, state.ball, owner ? owner.team : null, dt, pressGrace ? 0.3 : 0.45);
+    if (p.role === 'GK' || p === owner) continue;
+    updateDefender(p, state.ball, owner ? owner.team : null, dt, pressGrace ? PRESS.grace : PRESS.full);
   }
 
   // An away player who reaches a loose ball dribbles it upfield.
@@ -363,25 +586,46 @@ function update(dt) {
 
   // An away carrier dribbles upfield toward the home goal and shoots when
   // he gets close — lose the ball and the derby can swing the other way.
+  // His aim is fixed: the far corner from where he stands.
   if (owner && owner.team === 'away' && owner.role !== 'GK') {
     owner.x -= 110 * dt;
     owner.y += (225 - owner.y) * 0.4 * dt;
     owner.facing = -1;
     if (owner.x < 210) {
-      releaseCurlShot(state.ball, 0.4, 225 + (Math.random() - 0.5) * 120, 0.4);
-      state.ball.vx = -Math.abs(state.ball.vx);
+      const aimY = owner.y < 225 ? 280 : 170;
+      releaseCurlShot(state.ball, 0.4, aimY, -1);
+      armShot(owner, 0.4);
       state.owner = null;
       pushFeed(`${formatClock(state.clockSeconds)} — ${owner.name} shoots at the Crimson goal!`);
       playKick();
     }
   }
 
+  const prevBallX = state.ball.x;
+  const prevBallY = state.ball.y;
   updateBall(state.ball, dt);
   bounceOffPost(state.ball);
+  // A shot that has slowed to a dribble is over: clear it so the keeper
+  // goes back to shadowing the ball instead of waiting for a dive.
+  if (state.ball.shot && Math.hypot(state.ball.vx, state.ball.vy) < 120) {
+    state.ball.shot = null;
+  }
+
+  // A keeper save is checked before the goal line: a ball the keeper
+  // reaches is a save, not a goal.
+  const keeper = state.ball.vx > 0 ? awayKeeper : homeKeeper;
+  const savedShot = tryKeeperSave(keeper, state.ball, prevBallX, prevBallY);
+  if (savedShot) {
+    state.matchStats.saves[keeper.team] += 1;
+    state.matchStats.onTarget[savedShot.team] += 1;
+    pushFeed(
+      `${formatClock(state.clockSeconds)} — SAVE! ${keeper.name} · CURL ${Math.round(savedShot.curl * 100)}% · read ${reactionSeconds(savedShot.curl).toFixed(2)} s`,
+    );
+  }
 
   const goal = crossedGoalLine(state.ball);
   if (goal) {
-    onGoal(goal);
+    onGoal(goal, state.ball.shot ? state.ball.shot.shooter : null);
     return;
   }
   // A shot that flies past the goal line but wide is a goal kick: reset.
@@ -432,7 +676,12 @@ function render() {
   ctx.clearRect(0, 0, VIEW.width, VIEW.height);
   drawStadium(ctx, state.time, state.excitement);
   drawPitch(ctx);
-  drawCurlArc(ctx, state.ball, state.charging ? state.charge : 0, state.ball.y - 60);
+  // The arc previews the shot the release will actually produce: same aim
+  // function, same simulation — W/S held now pick the corner.
+  const aimY = state.charging
+    ? shotAimY(state.ball.y, input.isHeld(KEYS.up), input.isHeld(KEYS.down))
+    : state.ball.y - 60;
+  drawCurlArc(ctx, state.ball, state.charging ? state.charge : 0, aimY);
   // Draw players far-to-near so nearer bodies overlap farther ones.
   const all = [...state.players.home, ...state.players.away].sort((a, b) => a.y - b.y);
   // While the champions overlay owns the middle of the frame, player name
@@ -445,6 +694,7 @@ function render() {
   drawBall(ctx, state.ball);
   drawScoreboard(ctx, state);
   drawCurlBanner(ctx, state);
+  drawLastShotBanner(ctx, state);
   drawTelemetry(ctx, state);
   drawEventFeed(ctx, state);
   drawControlsHint(ctx);
@@ -452,7 +702,7 @@ function render() {
   drawGoalBanner(ctx, state);
   if (state.phase === 'kickoff') drawKickoffOverlay(ctx, state);
   if (state.phase === 'fulltime') drawChampionsOverlay(ctx, state, state.time);
-  if (state.paused && state.phase === 'play') drawPauseOverlay(ctx);
+  if (state.paused && (state.phase === 'play' || state.phase === 'penalty')) drawPauseOverlay(ctx);
 }
 
 // --- staged screenshots ---------------------------------------------------

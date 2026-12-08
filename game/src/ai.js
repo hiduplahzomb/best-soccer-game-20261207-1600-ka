@@ -1,7 +1,10 @@
 // Team AI: the player controls the red striker; everyone else plays their
 // role — teammates hold shape and offer passes, defenders press, and the
-// keeper tracks the ball and dives at shots he can read.
+// keeper tracks the ball and dives at shots. A big curl makes the keeper
+// commit sooner, but he dives at the ball's straight-line crossing point,
+// so the bend — not his speed — is what beats him.
 
+import { KEEPER } from './config.js';
 import { clamp, distance } from './rng.js';
 
 export function createPlayer(rosterEntry, teamKey, x, y) {
@@ -23,6 +26,10 @@ export function createPlayer(rosterEntry, teamKey, x, y) {
     facing: teamKey === 'home' ? 1 : -1,
     diving: 0, // seconds left of a keeper dive; 0 means standing
     diveDir: 0,
+    reactTimer: 0, // seconds until the keeper commits to a dive (0 = no shot)
+    committed: false, // true once he has picked a dive for this shot
+    diveTargetY: 225, // where the ball would cross the line flying straight
+    shotId: 0, // id of the last shot this keeper reacted to
     tackleCooldown: 0,
     celebrate: 0,
   };
@@ -46,30 +53,103 @@ function keepOnPitch(player) {
   player.y = clamp(player.y, 14, 436);
 }
 
-// The keeper shadows the ball along his line and dives at a hard shot.
+// How long this keeper takes to commit to a dive for a shot of this curl:
+// 0.30 s for a straight shot, 0.12 s for a full curl.
+export function reactionSeconds(curl) {
+  return KEEPER.reactSlow - (KEEPER.reactSlow - KEEPER.reactFast) * clamp(curl, 0, 1);
+}
+
+// Arm a keeper for a shot that was just released toward his goal: note the
+// straight-line crossing point and start his reaction clock. He only dives
+// once the clock runs out, and only at that straight-line point — a shot
+// that bends after he commits is what gets past him.
+export function armKeeperReaction(keeper, ball) {
+  if (!ball.shot || keeper.diving > 0) return;
+  if (keeper.shotId === ball.shot.id) return;
+  keeper.shotId = ball.shot.id;
+  const goalX = keeper.team === 'home' ? 0 : 1140;
+  const dx = goalX - ball.x;
+  if (ball.vx === 0 || Math.sign(dx) !== Math.sign(ball.vx)) return;
+  const flightSeconds = Math.abs(dx) / Math.abs(ball.vx);
+  keeper.diveTargetY = ball.y + ball.vy * flightSeconds;
+  keeper.reactTimer = reactionSeconds(ball.shot.curl);
+  keeper.committed = false;
+}
+
+// The keeper shadows the ball along his line and dives at a shot once his
+// reaction time has run out. While he waits he keeps tracking the ball, so
+// a slow straight shot finds him already in place.
 export function updateKeeper(keeper, ball, dt) {
   if (keeper.diving > 0) {
     keeper.diving -= dt;
-    keeper.y += keeper.diveDir * 420 * dt;
+    // Dive toward the straight-line point he committed to — and stop on
+    // it. He does not get to chase the bend after committing; the bend is
+    // what beats him.
+    const next = keeper.y + keeper.diveDir * KEEPER.diveSpeed * dt;
+    keeper.y =
+      keeper.diveDir > 0
+        ? Math.min(next, keeper.diveTargetY)
+        : Math.max(next, keeper.diveTargetY);
     keepOnPitch(keeper);
     return;
   }
   const goalX = keeper.team === 'home' ? 16 : 1124;
-  const targetY = clamp(ball.y, 165, 285);
   keeper.x += (goalX - keeper.x) * 4 * dt;
-  keeper.y += (targetY - keeper.y) * 3 * dt;
-  // A shot he can read (low curl, close range) triggers a full dive.
-  const shotSpeed = Math.hypot(ball.vx, ball.vy);
-  const headingAtGoal =
-    (keeper.team === 'home' && ball.vx < -260) || (keeper.team === 'away' && ball.vx > 260);
-  if (headingAtGoal && shotSpeed > 300 && Math.abs(ball.x - keeper.x) < 420) {
-    const read = ball.keeperRead ?? 0.4;
-    if (read < 0.55 || Math.random() < 0.35) {
-      keeper.diving = 0.55;
-      keeper.diveDir = ball.y > keeper.y ? 1 : -1;
+  // While a shot is flying he does NOT track the ball: his only answer to
+  // a shot is the dive, committed after his reaction time, at the
+  // straight-line crossing point. Tracking the bend would let him follow
+  // a curl he is supposed to be beaten by. Between shots he shadows the
+  // ball along his line as before.
+  if (!ball.shot) {
+    const targetY = clamp(ball.y, 165, 285);
+    keeper.y += (targetY - keeper.y) * 3 * dt;
+  }
+  // Reaction over: commit to the dive at the straight-line crossing point.
+  // A ball bending away from that point after the commit is what beats him.
+  if (keeper.reactTimer > 0) {
+    keeper.reactTimer -= dt;
+    if (keeper.reactTimer <= 0 && !keeper.committed) {
+      keeper.committed = true;
+      const d = keeper.diveTargetY - keeper.y;
+      const inRange = keeper.diveTargetY > 120 && keeper.diveTargetY < 330;
+      if (Math.abs(d) > 6 && inRange) {
+        keeper.diving = clamp(Math.abs(d) / KEEPER.diveSpeed, 0.12, 0.9);
+        keeper.diveDir = Math.sign(d);
+      }
     }
   }
   keepOnPitch(keeper);
+}
+
+// Try to save a shot: the ball moves up to 17 px a frame, so the check is
+// the distance from the keeper to the ball's path between frames, not to
+// one frozen position. Reach is 20 px standing, 34 px diving, and only a
+// ball below 40 px high can be reached at all. A save bounces the ball
+// back off the keeper and kills the shot. Returns the saved shot, or null.
+export function tryKeeperSave(keeper, ball, prevX, prevY) {
+  if (!ball.shot) return null;
+  if (ball.z >= KEEPER.saveMaxZ) return null;
+  const headingAtGoal =
+    (keeper.team === 'home' && ball.vx < 0) || (keeper.team === 'away' && ball.vx > 0);
+  if (!headingAtGoal) return null;
+  const dx = ball.x - prevX;
+  const dy = ball.y - prevY;
+  const lenSq = dx * dx + dy * dy;
+  let t = 0;
+  if (lenSq > 0) {
+    t = clamp(((keeper.x - prevX) * dx + (keeper.y - prevY) * dy) / lenSq, 0, 1);
+  }
+  const cx = prevX + dx * t;
+  const cy = prevY + dy * t;
+  const reach = keeper.diving > 0 ? KEEPER.reachDiving : KEEPER.reachStanding;
+  if (Math.hypot(keeper.x - cx, keeper.y - cy) > reach) return null;
+  const saved = ball.shot;
+  ball.vx = -ball.vx * 0.3;
+  ball.vy = -ball.vy * 0.3;
+  ball.vz = Math.max(0, ball.vz * 0.3);
+  ball.curl = 0;
+  ball.shot = null;
+  return saved;
 }
 
 // An outfield teammate: hold the shape, drift toward the ball when it is
@@ -89,7 +169,9 @@ export function updateTeammate(player, ball, hasBall, dt) {
 }
 
 // A defender presses the ball carrier; the rest hold a compact shape.
-// pressScale lets the caller soften the press (first-touch grace).
+// pressScale lets the caller soften the press (first-touch grace). The
+// caller skips the keeper and the ball carrier: a carrier dragged back to
+// his own starting spot by his own press would never get upfield.
 export function updateDefender(player, ball, ballTeam, dt, pressScale = 0.7) {
   if (player.role === 'GK') return;
   const isClosest = player.closestToBall === true;

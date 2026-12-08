@@ -2,8 +2,18 @@
 // stamina and telemetry, the event feed, and the content footer. Everything
 // a viewer needs to read the match in three seconds lives here.
 
-import { VIEW, TEAMS, MATCH, COMPETITION_FACTS } from './config.js';
+import { VIEW, TEAMS, MATCH, ROSTERS } from './config.js';
 import { formatClock, shotDistanceMetres } from './rng.js';
+
+// The footer line, counted from the code itself: 7 players a side, 14
+// named players in the rosters, the match window, the curl range.
+export function footerLine() {
+  const total = ROSTERS.home.length + ROSTERS.away.length;
+  return (
+    `${ROSTERS.home.length} v ${ROSTERS.away.length}  •  ${total} NAMED PLAYERS  •  ` +
+    `${MATCH.startMinute}:00 → ${MATCH.endMinute}:00  •  CURL 0-100%`
+  );
+}
 
 function panel(ctx, x, y, w, h, fill = 'rgba(8, 12, 24, 0.82)') {
   ctx.fillStyle = fill;
@@ -32,7 +42,7 @@ export function drawScoreboard(ctx, state) {
   ctx.textAlign = 'left';
   ctx.fillText('CRI', x + 38, y + 34);
   ctx.textAlign = 'center';
-  ctx.font = 'bold 22px Arial, sans-serif';
+  ctx.font = 'bold 28px Arial, sans-serif';
   ctx.fillText(`${state.score.home} - ${state.score.away}`, VIEW.width / 2 - 30, y + 34);
   ctx.fillStyle = TEAMS.away.shirt;
   ctx.fillRect(x + w - 118, y + 24, 18, 18);
@@ -81,9 +91,9 @@ export function drawCurlBanner(ctx, state) {
     ctx.fill();
   }
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.font = 'bold 18px Arial, sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText(`CURL ${pct}%`, x + w - 14, y + 61);
+  ctx.fillText(`CURL ${pct}%`, x + w - 14, y + 63);
   ctx.textAlign = 'left';
   ctx.fillStyle = pct > 70 ? '#ff8a8a' : '#cfe3ff';
   ctx.font = '12px Arial, sans-serif';
@@ -105,7 +115,11 @@ export function drawTelemetry(ctx, state) {
   const dist = shotDistanceMetres(state.ball.x, 1140, 1140);
   ctx.fillText(`BALL ${state.ball.speedKmh} km/h`, x + 14, y + 16);
   ctx.fillText(`SHOT ${dist} m`, x + 150, y + 16);
-  const acc = state.shotsTaken > 0 ? Math.round((state.shotsOnTarget / state.shotsTaken) * 100) : 100;
+  // Accuracy counts only shots that ended in a goal or a save — a shot
+  // still flying, or one that went wide, is not on target.
+  const taken = state.matchStats.shots.home;
+  const onTarget = state.matchStats.onTarget.home;
+  const acc = taken > 0 ? Math.round((onTarget / taken) * 100) : 100;
   ctx.fillText(`ACCURACY ${acc}%`, x + 240, y + 16);
   // Stamina bar.
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
@@ -123,8 +137,8 @@ export function drawTelemetry(ctx, state) {
 
 export function drawEventFeed(ctx, state) {
   const x = VIEW.width - 346;
-  const y = VIEW.height - 118;
-  panel(ctx, x, y, 330, 56, 'rgba(8, 12, 24, 0.78)');
+  const y = VIEW.height - 148;
+  panel(ctx, x, y, 330, 86, 'rgba(8, 12, 24, 0.78)');
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#f2c14e';
@@ -132,10 +146,29 @@ export function drawEventFeed(ctx, state) {
   ctx.fillText('MATCH FEED', x + 14, y + 14);
   ctx.fillStyle = '#ffffff';
   ctx.font = '12px Arial, sans-serif';
-  const feed = state.feed.slice(-2);
+  const feed = state.feed.slice(-4);
   feed.forEach((line, i) => {
     ctx.fillText(line, x + 14, y + 32 + i * 15);
   });
+}
+
+// For 1.5 s after a shot is released, a banner under the scoreboard shows
+// what it was: the curl that was charged and the speed it left at.
+export function drawLastShotBanner(ctx, state) {
+  if (!state.lastShot || state.time - state.lastShotAt > 1.5) return;
+  const w = 420;
+  const x = (VIEW.width - w) / 2;
+  const y = 66;
+  panel(ctx, x, y, w, 30, 'rgba(8, 12, 24, 0.85)');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 15px Arial, sans-serif';
+  ctx.fillText(
+    `LAST SHOT · CURL ${Math.round(state.lastShot.curl * 100)}% · ${state.lastShot.speedKmh} km/h`,
+    VIEW.width / 2,
+    y + 16,
+  );
 }
 
 export function drawFooter(ctx) {
@@ -143,11 +176,7 @@ export function drawFooter(ctx) {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.font = 'bold 12px Arial, sans-serif';
-  ctx.fillText(
-    `${COMPETITION_FACTS.teams} TEAMS  •  ${COMPETITION_FACTS.stadiums} STADIUMS  •  ${COMPETITION_FACTS.players} NAMED PLAYERS  •  ${COMPETITION_FACTS.mode}`,
-    VIEW.width / 2,
-    VIEW.height - 14,
-  );
+  ctx.fillText(footerLine(), VIEW.width / 2, VIEW.height - 14);
 }
 
 export function drawControlsHint(ctx) {
@@ -155,7 +184,7 @@ export function drawControlsHint(ctx) {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
   ctx.font = '12px Arial, sans-serif';
-  ctx.fillText('WASD move  •  SPACE hold = curl shot  •  SHIFT sprint  •  X tackle / pass  •  P pause', VIEW.width - 16, 74);
+  ctx.fillText('WASD move  •  SPACE hold = curl shot (W/S aim)  •  SHIFT sprint  •  X tackle / pass  •  P pause', VIEW.width - 16, 74);
 }
 
 export function drawGoalBanner(ctx, state) {

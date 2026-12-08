@@ -2,8 +2,17 @@
 // goal-mouth collisions. A curl shot bends because a sideways force keeps
 // pushing the ball while it flies; a straight shot has none of that.
 
-import { MATCH } from './config.js';
+import { MATCH, KMH_PER_PX_S } from './config.js';
 import { clamp } from './rng.js';
+
+// The goal mouth in pitch space: the ball must cross a goal line between
+// these y values and below this height to count as a goal.
+export const GOAL_MOUTH = { top: 150, bottom: 300, maxZ: 46 };
+
+// How hard a full-charge curl bends the ball sideways, in px/s^2. At full
+// charge from 270 px out the bend is about 44 px by the goal line — more
+// than a diving keeper can reach, which is the whole point of the curl.
+export const CURL_ACCEL = 1200;
 
 export function createBall(x, y) {
   return {
@@ -18,6 +27,7 @@ export function createBall(x, y) {
     speedKmh: 0,
     trail: [],
     lastTouch: 'home',
+    shot: null, // { id, curl, shooter, team, speedKmh } while a shot flies
   };
 }
 
@@ -26,20 +36,36 @@ export function chargeFromHold(holdSeconds) {
   return clamp(holdSeconds / MATCH.maxChargeSeconds, 0, 1);
 }
 
-// Release a curl shot toward the away goal. The further the charge, the
-// faster and bendier the shot — and the more the keeper can read it.
-export function releaseCurlShot(ball, charge, aimY, keeperRead) {
+// Where a shot is aimed: W held at release picks the top corner, S the
+// bottom corner, neither the middle of the goal. The same function picks
+// the aim for the live shot and for the preview arc, so the arc can never
+// disagree with the shot.
+export function shotAimY(ballY, aimUp, aimDown) {
+  if (aimUp) return 170;
+  if (aimDown) return 280;
+  return 225;
+}
+
+// Release a curl shot toward a goal: dir 1 attacks the right-hand goal,
+// dir -1 the left-hand one. The further the charge, the faster and
+// bendier the shot. The launch height is picked so the ball is still below
+// 40 px when it reaches the goal line at any charge — high enough to stay
+// airborne, low enough for the keeper to reach.
+export function releaseCurlShot(ball, charge, aimY, dir = 1) {
   const power = 380 + charge * 620; // px/s
-  const dir = 1; // home attacks the right-hand goal
+  const goalX = dir > 0 ? 1140 : 0;
+  // Aim at the chosen corner: the straight-line path reaches aimY exactly
+  // at the goal line, so W/S really pick the top / bottom corner. The curl
+  // then bends the ball away from that line — toward the corner or out.
+  const flightSeconds = Math.abs(goalX - ball.x) / power;
   ball.vx = power * dir;
-  ball.vy = (aimY - ball.y) * 2.2 + (Math.random() - 0.5) * 30;
-  ball.vz = 90 + charge * 160;
+  ball.vy = clamp((aimY - ball.y) / Math.max(flightSeconds, 0.05), -450, 450);
+  ball.vz = 190 + charge * 20;
   // Curl bends the ball sideways (in y) while it flies: a shot aimed above
-  // the keeper bends further up, a shot aimed low bends further down.
-  ball.curl = charge * 300 * (aimY < ball.y ? -1 : 1);
+  // the ball bends further up, a shot aimed low bends further down.
+  ball.curl = charge * CURL_ACCEL * (aimY < ball.y ? -1 : 1);
   ball.spin = charge * 14;
-  ball.keeperRead = keeperRead;
-  ball.speedKmh = Math.round((power / 10) * 0.36 * 10) / 10;
+  ball.speedKmh = Math.round(Math.hypot(ball.vx, ball.vy) * KMH_PER_PX_S);
   return ball;
 }
 
@@ -51,7 +77,29 @@ export function passBall(ball, targetX, targetY, power = 420) {
   ball.vy = (dy / len) * power;
   ball.vz = 0;
   ball.curl = 0;
-  ball.speedKmh = Math.round((power / 10) * 0.36);
+  ball.speedKmh = Math.round(power * KMH_PER_PX_S);
+}
+
+// Fly a copy of the ball through a shot, one 1/60 s step at a time, and
+// return the pitch-space points it passes through. The preview arc draws
+// these points, so the arc is a simulation of the real shot, not a sketch
+// of it: same release, same curl, same gravity, same friction.
+export function simulateShot(ball, charge, aimY) {
+  const ghost = {
+    ...ball,
+    trail: [],
+    shot: null,
+  };
+  releaseCurlShot(ghost, charge, aimY);
+  const points = [{ x: ghost.x, y: ghost.y, z: ghost.z }];
+  const dt = 1 / 60;
+  for (let i = 0; i < 60; i++) {
+    updateBall(ghost, dt);
+    points.push({ x: ghost.x, y: ghost.y, z: ghost.z });
+    if (ghost.x >= 1140) break; // reached the goal line
+    if (Math.hypot(ghost.vx, ghost.vy) < 10) break; // died on the grass
+  }
+  return points;
 }
 
 export function updateBall(ball, dt) {
@@ -90,7 +138,7 @@ export function updateBall(ball, dt) {
     ball.vy = -Math.abs(ball.vy) * 0.5;
   }
   const speed = Math.hypot(ball.vx, ball.vy);
-  ball.speedKmh = Math.round(speed * 0.36);
+  ball.speedKmh = Math.round(speed * KMH_PER_PX_S);
 
   // A fading golden trail so a fast ball reads at speed.
   ball.trail.push({ x: ball.x, y: ball.y - ball.z, a: 0.55 });
@@ -102,9 +150,9 @@ export function updateBall(ball, dt) {
 // mouth: home attacks the right-hand goal, away the left-hand one.
 // Pitch-space: the goal lines are x=0 and x=1140, the mouths y=150..300.
 export function crossedGoalLine(ball) {
-  const goalTop = 150;
-  const goalBottom = 300;
-  const insideMouth = ball.y > goalTop && ball.y < goalBottom && ball.z < 46;
+  const goalTop = GOAL_MOUTH.top;
+  const goalBottom = GOAL_MOUTH.bottom;
+  const insideMouth = ball.y > goalTop && ball.y < goalBottom && ball.z < GOAL_MOUTH.maxZ;
   if (ball.x >= 1138 && insideMouth) return 'home';
   if (ball.x <= 2 && insideMouth) return 'away';
   return null;
@@ -112,12 +160,12 @@ export function crossedGoalLine(ball) {
 
 // Bounce off a goalpost; returns true when a post was hit.
 export function bounceOffPost(ball) {
-  const postY = [150, 300];
+  const postY = [GOAL_MOUTH.top, GOAL_MOUTH.bottom];
   for (const py of postY) {
     for (const px of [0, 1140]) {
       const dx = ball.x - px;
       const dy = ball.y - py;
-      if (dx * dx + dy * dy < 100 && ball.z < 46) {
+      if (dx * dx + dy * dy < 100 && ball.z < GOAL_MOUTH.maxZ) {
         ball.vx = -ball.vx * 0.6;
         ball.vy = -ball.vy * 0.4;
         ball.x = px + (dx >= 0 ? 12 : -12);

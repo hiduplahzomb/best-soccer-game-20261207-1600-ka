@@ -1,9 +1,11 @@
-// Every pixel the game draws: the night stadium, the striped pitch, the
-// players, the ball, the broadcast HUD and the celebration overlays. All art
-// is procedural — gradients and shapes only, no image files anywhere.
+// Every pixel of the match itself: the night stadium, the striped pitch,
+// the players, the ball, and the predicted curl arc. The broadcast HUD
+// lives in hud.js and the kickoff/champions overlays in overlays.js. All
+// art is procedural — gradients and shapes only, no image files anywhere.
 
-import { PITCH, VIEW, TEAMS, MATCH, COMPETITION_FACTS } from './config.js';
-import { makeSeededRandom, clamp, formatClock } from './rng.js';
+import { PITCH, VIEW, TEAMS } from './config.js';
+import { makeSeededRandom, clamp } from './rng.js';
+import { simulateShot } from './physics.js';
 
 // Pitch-space is 1140 x 450; project() slants it into the broadcast view.
 const FIELD_W = 1140;
@@ -19,15 +21,6 @@ export function project(x, y) {
   return { sx, sy, scale };
 }
 
-export function projectInverse(sx, sy) {
-  const fy = clamp((sy - PITCH.topY) / (PITCH.bottomY - PITCH.topY), 0, 1);
-  const left = PITCH.leftX + PITCH.topInset * (1 - fy);
-  const right = PITCH.rightX - PITCH.topInset * (1 - fy);
-  const x = ((sx - left) / (right - left)) * FIELD_W;
-  const y = fy * FIELD_H;
-  return { x, y };
-}
-
 // --- deterministic crowd --------------------------------------------------
 const crowdRandom = makeSeededRandom(20261207);
 const CROWD = [];
@@ -39,31 +32,6 @@ for (let i = 0; i < 2600; i++) {
     size: 1.5 + crowdRandom() * 2.2,
     bounce: crowdRandom() * Math.PI * 2,
   });
-}
-const CONFETTI = [];
-{
-  const r = makeSeededRandom(777);
-  for (let i = 0; i < 240; i++) {
-    CONFETTI.push({
-      x: r() * VIEW.width,
-      y: r() * VIEW.height,
-      color: ['#f2c14e', '#d21f2b', '#ffffff', '#1d5fd6'][Math.floor(r() * 4)],
-      w: 4 + r() * 6,
-      h: 3 + r() * 4,
-      speed: 30 + r() * 60,
-      sway: r() * Math.PI * 2,
-    });
-  }
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }
 
 function floodlightTower(ctx, x, y, glow) {
@@ -272,6 +240,12 @@ export function drawPlayer(ctx, player, isControlled, labelDY = 0, showLabel = t
   ctx.save();
   ctx.translate(p.sx, p.sy);
   if (diving) ctx.rotate(player.diveDir * 1.15);
+  // A celebrating player jumps: the flag is a running timer in the match
+  // loop, so the lift bounces while the champions celebrate. The shadow
+  // stays on the grass, drawn before this translate.
+  if (player.celebrate > 0) {
+    ctx.translate(0, -Math.abs(Math.sin(player.celebrate * 5)) * 12 * s);
+  }
   if (isControlled) {
     ctx.strokeStyle = '#ffe066';
     ctx.lineWidth = 3;
@@ -286,7 +260,8 @@ export function drawPlayer(ctx, player, isControlled, labelDY = 0, showLabel = t
   ctx.fillRect(2 * s, -2 * s, 5 * s, 12 * s - legSwing);
   // Shirt.
   ctx.fillStyle = player.role === 'GK' ? '#f2c14e' : team.shirt;
-  roundRect(ctx, -11 * s, -26 * s, 22 * s, 26 * s, 6 * s);
+  ctx.beginPath();
+  ctx.roundRect(-11 * s, -26 * s, 22 * s, 26 * s, 6 * s);
   ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
   ctx.fillRect(-11 * s, -26 * s, 22 * s, 4 * s);
@@ -363,36 +338,41 @@ export function drawBall(ctx, ball) {
   ctx.fill();
 }
 
-// The predicted curl arc while the shot button is held: a dashed curve that
-// bends toward the corner, so the risk is visible before the release.
+// The predicted curl arc while the shot button is held: the same shot,
+// simulated step by step on a copy of the ball (see simulateShot), drawn
+// as a dashed curve — so the bend on screen is the bend the release will
+// actually produce, corner aim included. Gold normally, red past 70%.
 export function drawCurlArc(ctx, ball, charge, aimY) {
   if (charge <= 0.02) return;
-  const p0 = project(ball.x, ball.y);
-  const goal = project(FIELD_W, aimY);
-  const bend = charge * 90 * (aimY < ball.y ? -1 : 1);
-  const midX = (p0.sx + goal.sx) / 2;
-  const midY = (p0.sy + goal.sy) / 2 + bend;
+  const points = simulateShot(ball, charge, aimY);
+  if (points.length < 2) return;
+  const trace = () => {
+    ctx.beginPath();
+    points.forEach((pt, i) => {
+      const pr = project(pt.x, pt.y);
+      const sy = pr.sy - pt.z * pr.scale;
+      if (i === 0) ctx.moveTo(pr.sx, sy);
+      else ctx.lineTo(pr.sx, sy);
+    });
+  };
   ctx.save();
   // A soft gold halo under the arc so the bend still reads at thumbnail
   // size; the dashed core on top keeps the risk colour (gold, red past 70%).
   ctx.strokeStyle = 'rgba(255, 214, 102, 0.45)';
   ctx.lineWidth = 9;
   ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.moveTo(p0.sx, p0.sy - ball.z);
-  ctx.quadraticCurveTo(midX, midY, goal.sx, goal.sy - 30);
+  trace();
   ctx.stroke();
   ctx.strokeStyle = charge > 0.7 ? '#ff5d5d' : '#ffe066';
   ctx.lineWidth = 5;
   ctx.setLineDash([10, 8]);
-  ctx.beginPath();
-  ctx.moveTo(p0.sx, p0.sy - ball.z);
-  ctx.quadraticCurveTo(midX, midY, goal.sx, goal.sy - 30);
+  trace();
   ctx.stroke();
   ctx.setLineDash([]);
+  const end = project(points[points.length - 1].x, points[points.length - 1].y);
   ctx.fillStyle = charge > 0.7 ? '#ff5d5d' : '#ffe066';
   ctx.beginPath();
-  ctx.arc(goal.sx, goal.sy - 30, 8, 0, Math.PI * 2);
+  ctx.arc(end.sx, end.sy - points[points.length - 1].z * end.scale, 8, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
